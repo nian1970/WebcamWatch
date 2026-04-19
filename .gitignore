@@ -1,0 +1,24 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Runtime data
+events.db
+snapshots/
+webcam_watch.log
+*.log
+
+# Personal / private
+Known_faces/
+
+# Large model files
+*.pt
+
+# Tool config
+.claude/
+.superpowers/
+
+# Word docs
+*.docx
