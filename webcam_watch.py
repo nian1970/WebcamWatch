@@ -5,31 +5,123 @@ import json
 import sqlite3
 import requests
 import logging
+import os
+import sys
 from logging.handlers import RotatingFileHandler
 from datetime import datetime
 from pathlib import Path
 from ultralytics import YOLO
 from face_recognizer import FaceRecognizer
 
+
+def get_app_dir() -> Path:
+    """Get the directory where the exe or script is located."""
+    if getattr(sys, 'frozen', False):
+        return Path(sys.executable).parent
+    return Path(__file__).parent
+
+
+def load_config() -> dict:
+    """Load config from config.txt next to exe/script, with env var overrides."""
+    app_dir = get_app_dir()
+    config_file = app_dir / "config.txt"
+
+    # Defaults
+    config = {
+        "CAMERA_INDEX": 0,
+        "LLM_URL": "http://192.168.1.11:1234/v1/chat/completions",
+        "LLM_MODEL": "qwen2.5-vl-7b-instruct",
+        "DB_PATH": "events.db",
+        "SNAPSHOT_DIR": "snapshots",
+        "COOLDOWN_SECONDS": 20,
+        "MOTION_THRESHOLD": 5000,
+        "YOLO_CONFIDENCE": 0.5,
+        "FPS_TARGET": 3,
+        "KNOWN_FACES_DIR": None,  # Required
+        "FACE_THRESHOLD": 0.6,
+        "ENABLE_FACE_RECOGNITION": False,
+        "LOG_LEVEL": "INFO",
+        "LOG_MAX_BYTES": 5 * 1024 * 1024,
+        "LOG_BACKUP_COUNT": 3,
+    }
+
+    # Load from file
+    if config_file.exists():
+        with open(config_file, 'r', encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith('#') or '=' not in line:
+                    continue
+                key, value = line.split('=', 1)
+                key = key.strip()
+                value = value.strip()
+
+                # Type conversions
+                if key in ["CAMERA_INDEX", "COOLDOWN_SECONDS", "MOTION_THRESHOLD", "LOG_MAX_BYTES", "LOG_BACKUP_COUNT"]:
+                    config[key] = int(value)
+                elif key in ["YOLO_CONFIDENCE", "FACE_THRESHOLD", "FPS_TARGET"]:
+                    config[key] = float(value)
+                elif key == "ENABLE_FACE_RECOGNITION":
+                    config[key] = value.lower() in ["true", "1", "yes"]
+                else:
+                    config[key] = value
+
+    # Env var overrides (prefix with WW_)
+    for key, default_value in config.items():
+        env_key = f"WW_{key}"
+        if env_key in os.environ:
+            value = os.environ[env_key]
+            if isinstance(default_value, int):
+                config[key] = int(value)
+            elif isinstance(default_value, float):
+                config[key] = float(value)
+            elif isinstance(default_value, bool):
+                config[key] = value.lower() in ["true", "1", "yes"]
+            else:
+                config[key] = value
+
+    # Resolve KNOWN_FACES_DIR - make it absolute if relative
+    if config["KNOWN_FACES_DIR"]:
+        known_path = Path(config["KNOWN_FACES_DIR"])
+        if not known_path.is_absolute():
+            known_path = app_dir / known_path
+        config["KNOWN_FACES_DIR"] = known_path
+
+    return config
+
+
+# Load configuration
+CFG = load_config()
+
 # ====== CONFIG ======
-CAMERA_INDEX = 0
-LLM_URL = "http://192.168.1.11:1234/v1/chat/completions"
-LLM_MODEL = "qwen2.5-vl-7b-instruct"  # adjust to match LM Studio model name
-DB_PATH = "events.db"
-SNAPSHOT_DIR = Path("snapshots")
-COOLDOWN_SECONDS = 20          # don't re-trigger LLM more often than this
-MOTION_THRESHOLD = 5000        # pixels of change to consider "motion"
-YOLO_CONFIDENCE = 0.5
-FPS_TARGET = 3                 # process ~3 frames per second
-KNOWN_FACES_DIR = Path(r"C:\MyFolder\Projects\WebcamWatch\Known_faces")  # set this to your folder
-FACE_THRESHOLD = 0.6  # cosine similarity; raise to be stricter, lower to be more lenient
-ENABLE_FACE_RECOGNITION = False  # set True to enable face ID in background monitor
-LOG_LEVEL = logging.INFO
-LOG_MAX_BYTES = 5 * 1024 * 1024  # 5 MB per log file
-LOG_BACKUP_COUNT = 3             # keep .log, .log.1, .log.2, .log.3
+CAMERA_INDEX = CFG["CAMERA_INDEX"]
+LLM_URL = CFG["LLM_URL"]
+LLM_MODEL = CFG["LLM_MODEL"]
+DB_PATH = CFG["DB_PATH"]
+SNAPSHOT_DIR = Path(CFG["SNAPSHOT_DIR"])
+COOLDOWN_SECONDS = CFG["COOLDOWN_SECONDS"]
+MOTION_THRESHOLD = CFG["MOTION_THRESHOLD"]
+YOLO_CONFIDENCE = CFG["YOLO_CONFIDENCE"]
+FPS_TARGET = CFG["FPS_TARGET"]
+KNOWN_FACES_DIR = CFG["KNOWN_FACES_DIR"]
+FACE_THRESHOLD = CFG["FACE_THRESHOLD"]
+ENABLE_FACE_RECOGNITION = CFG["ENABLE_FACE_RECOGNITION"]
+LOG_LEVEL = getattr(logging, CFG["LOG_LEVEL"], logging.INFO)
+LOG_MAX_BYTES = CFG["LOG_MAX_BYTES"]
+LOG_BACKUP_COUNT = CFG["LOG_BACKUP_COUNT"]
 # ====================
 
 SNAPSHOT_DIR.mkdir(exist_ok=True)
+
+# Validate KNOWN_FACES_DIR if face recognition is enabled
+if ENABLE_FACE_RECOGNITION and not KNOWN_FACES_DIR:
+    print("ERROR: ENABLE_FACE_RECOGNITION is True but KNOWN_FACES_DIR is not configured!")
+    print(f"Create a 'config.txt' file next to the executable with:")
+    print("  KNOWN_FACES_DIR=Known_faces")
+    print("  (or use absolute path like C:\\Users\\YourName\\Faces)")
+    print("\nOr set environment variable: WW_KNOWN_FACES_DIR=Known_faces")
+    sys.exit(1)
+
 logging.basicConfig(
     level=LOG_LEVEL,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -92,16 +184,20 @@ def build_identity_string(names: list[str]) -> str:
 def call_llm(frame_b64, identity_str="unknown"):
     """Ask Qwen2.5-VL to describe what it sees, returning structured JSON."""
     prompt = (
-        f"You are a security camera analyst. "
-        f"The following person(s) were detected: {identity_str}. "
-        "Analyze this image and respond "
-        "ONLY with valid JSON, no markdown fences, no commentary. Schema:\n"
-        "{\n"
-        '  "person_count": <integer>,\n'
-        '  "description": "<short sentence describing scene>",\n'
-        '  "unusual_activity": <true|false>,\n'
-        '  "confidence": <float 0.0-1.0>\n'
-        "}"
+        f"You are an expert forensic analyst specializing in detailed person description. "
+        f"Person(s) detected: {identity_str}. "
+        "Provide an extremely detailed description focusing ONLY on the person(s). "
+        "Include EVERY detail you can observe:\n"
+        "- FACE: eye color, shape, eyebrows, nose shape, mouth/lips, cheekbones, jawline, skin tone, facial hair, any scars or marks\n"
+        "- HAIR: color, length, style, texture, parting, any graying\n"
+        "- CLOTHING: type (shirt/pants/dress), color, pattern, fit (loose/tight), style, logos, accessories (jewelry, watches, glasses, hats)\n"
+        "- BODY: estimated height/build, posture, any distinguishing features\n"
+        "- ACTIONS: what they're doing (standing/sitting/walking), gestures\n"
+        "Completely IGNORE backgrounds, furniture, rooms, and settings. "
+        "CRITICAL: Respond with EXACTLY this JSON schema:\n"
+        '{"person_count": <integer>, "description": "<detailed textual description>", "unusual_activity": <true|false>, "confidence": <float>}\n'
+        "Example: {\"person_count\": 1, \"description\": \"Man approximately 40-50 years old, short graying brown hair styled neatly, rectangular wire-frame glasses, light skin with some wrinkles around eyes, medium build wearing a crisp white collared button-down shirt tucked into dark blue jeans, silver watch on left wrist, standing with hands at sides\", \"unusual_activity\": false, \"confidence\": 0.9}\n"
+        "Make the description as detailed and specific as possible. Respond ONLY with valid JSON."
     )
 
     payload = {
@@ -114,8 +210,8 @@ def call_llm(frame_b64, identity_str="unknown"):
                  "image_url": {"url": f"data:image/jpeg;base64,{frame_b64}"}}
             ]
         }],
-        "temperature": 0.2,
-        "max_tokens": 300
+        "temperature": 0.3,
+        "max_tokens": 500
     }
 
     try:
@@ -124,7 +220,35 @@ def call_llm(frame_b64, identity_str="unknown"):
         content = r.json()["choices"][0]["message"]["content"].strip()
         if content.startswith("```"):
             content = content.strip("`").replace("json\n", "", 1)
-        return json.loads(content), content
+
+        parsed = json.loads(content)
+
+        # Fallback: normalize different schemas to our expected format
+        if "description" not in parsed:
+            # Try to build description from other fields
+            desc_parts = []
+            if "appearance" in parsed:
+                desc_parts.append(parsed["appearance"])
+            if "clothing" in parsed:
+                desc_parts.append(f"wearing {parsed['clothing']}")
+            if "action" in parsed:
+                desc_parts.append(f"({parsed['action']})")
+
+            if desc_parts:
+                parsed["description"] = ". ".join(desc_parts)
+            else:
+                # Last resort: use the whole JSON as description
+                parsed["description"] = content
+
+        # Ensure required fields exist with defaults
+        if "person_count" not in parsed:
+            parsed["person_count"] = 1
+        if "unusual_activity" not in parsed:
+            parsed["unusual_activity"] = False
+        if "confidence" not in parsed:
+            parsed["confidence"] = 0.7
+
+        return parsed, content
     except Exception as e:
         log.error(f"LLM call failed: {e}")
         return None, None
@@ -165,6 +289,12 @@ def main():
     if not cap.isOpened():
         log.error("Cannot open camera")
         return
+    # Request native widescreen so the sensor isn't squeezed into 4:3 anamorphic.
+    # No-op on cameras that only support 4:3 — they keep their native resolution.
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    log.info(f"Camera delivering {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x"
+             f"{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))}")
 
     bg_sub = cv2.createBackgroundSubtractorMOG2(
         history=500, varThreshold=40, detectShadows=False

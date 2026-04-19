@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 import customtkinter as ctk
-from PIL import Image
+from PIL import Image, ImageTk
 from pathlib import Path
 from face_recognizer import FaceRecognizer
 
@@ -9,6 +9,8 @@ from face_recognizer import FaceRecognizer
 CAMERA_INDEX = 0
 KNOWN_FACES_DIR = Path(__file__).parent / "Known_faces"
 FACE_THRESHOLD = 0.6
+DISPLAY_WIDTH = 420           # 4:3 display box (width)
+DISPLAY_HEIGHT = 315          # 4:3 display box (height)
 WARMUP_INTERVAL_MS = 500
 RESPONSE_DURATION_MS = 10000
 LIVENESS_FRAMES = 3           # frames sampled for liveness check
@@ -43,6 +45,9 @@ class DoorbellApp(ctk.CTk):
         self._cap = cv2.VideoCapture(CAMERA_INDEX)
         if not self._cap.isOpened():
             raise RuntimeError(f"Cannot open camera index {CAMERA_INDEX}")
+        # Request native widescreen so the sensor isn't squeezed into 4:3 anamorphic.
+        self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
 
         self._build_ui()
         self._init_placeholder()
@@ -86,8 +91,8 @@ class DoorbellApp(ctk.CTk):
         self._response_box.configure(state="disabled")
 
     def _init_placeholder(self):
-        black = Image.new("RGB", (420, 430), color=(30, 30, 30))
-        self._placeholder = ctk.CTkImage(light_image=black, dark_image=black, size=(420, 430))
+        black = Image.new("RGB", (DISPLAY_WIDTH, DISPLAY_HEIGHT), color=(30, 30, 30))
+        self._placeholder = ImageTk.PhotoImage(black)
         self._camera_label.configure(image=self._placeholder,
                                      text="Press Verify to capture image",
                                      text_color="gray")
@@ -100,9 +105,23 @@ class DoorbellApp(ctk.CTk):
         self.after(WARMUP_INTERVAL_MS, self._warmup_camera)
 
     def _show_captured_frame(self, frame):
+        # Center-crop source to the display aspect, then scale to fill the box.
+        h, w = frame.shape[:2]
+        target_aspect = DISPLAY_WIDTH / DISPLAY_HEIGHT
+        src_aspect = w / h
+
+        if src_aspect > target_aspect:
+            new_w = int(round(h * target_aspect))
+            x0 = (w - new_w) // 2
+            frame = frame[:, x0:x0 + new_w]
+        elif src_aspect < target_aspect:
+            new_h = int(round(w / target_aspect))
+            y0 = (h - new_h) // 2
+            frame = frame[y0:y0 + new_h, :]
+
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        img = Image.fromarray(rgb).resize((420, 430), Image.LANCZOS)
-        photo = ctk.CTkImage(light_image=img, dark_image=img, size=(420, 430))
+        img = Image.fromarray(rgb).resize((DISPLAY_WIDTH, DISPLAY_HEIGHT), Image.LANCZOS)
+        photo = ImageTk.PhotoImage(img)
         self._camera_label.configure(image=photo, text="")
         self._camera_label.image = photo
 

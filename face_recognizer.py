@@ -12,11 +12,36 @@ class FaceRecognizer:
         self._threshold = threshold
         self._known: list[tuple[str, np.ndarray]] = []
 
-        self._app = FaceAnalysis(name="buffalo_l",
-                                 providers=["CPUExecutionProvider"])
-        self._app.prepare(ctx_id=-1, det_size=(640, 640))
+        # Try buffalo_m first (more stable than buffalo_l)
+        # If that fails, fall back to buffalo_l
+        try:
+            self._app = FaceAnalysis(name="buffalo_m",
+                                     providers=["CPUExecutionProvider"])
+            self._app.prepare(ctx_id=-1, det_size=(640, 640))
+            log.info("Using buffalo_m model for face recognition")
+        except Exception as e:
+            log.warning(f"buffalo_m failed, trying buffalo_l: {e}")
+            self._app = FaceAnalysis(name="buffalo_l",
+                                     providers=["CPUExecutionProvider"])
+            self._app.prepare(ctx_id=-1, det_size=(640, 640))
+            log.info("Using buffalo_l model for face recognition")
 
         self._load_known_faces(known_faces_dir)
+
+    def _preprocess_image(self, img: np.ndarray) -> np.ndarray:
+        """Preprocess image to ensure compatibility with InsightFace."""
+        # Ensure BGR format and correct dtype
+        if img is None:
+            return None
+        # Ensure uint8
+        if img.dtype != np.uint8:
+            img = np.clip(img, 0, 255).astype(np.uint8)
+        # Ensure 3 channels
+        if len(img.shape) == 2:
+            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        elif img.shape[2] == 4:
+            img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+        return img
 
     def _load_known_faces(self, known_faces_dir: Path) -> None:
         if not known_faces_dir.exists():
@@ -33,10 +58,20 @@ class FaceRecognizer:
                     continue
                 img = cv2.imread(str(img_path))
                 if img is None:
+                    log.warning(f"Failed to load image: {img_path}")
                     continue
-                faces = self._app.get(img)
-                if faces:
-                    embeddings.append(faces[0].embedding)
+                img = self._preprocess_image(img)
+                if img is None:
+                    continue
+                try:
+                    faces = self._app.get(img, max_num=1)
+                    if faces:
+                        embeddings.append(faces[0].embedding)
+                    else:
+                        log.warning(f"No face detected in: {img_path}")
+                except (AttributeError, Exception) as e:
+                    log.warning(f"Error processing {img_path}: {e}")
+                    continue
 
             if embeddings:
                 mean_emb = np.mean(embeddings, axis=0)
@@ -50,7 +85,7 @@ class FaceRecognizer:
             f"Face recogniser ready: {len(self._known)} known identity/identities"
         )
 
-    def identify(self, frame: np.ndarray, yolo_boxes) -> list[str]:  # yolo_boxes: ultralytics Boxes object; .xyxy is shape (N,4) tensor
+    def identify(self, frame: np.ndarray, yolo_boxes) -> list[str]:
         h, w = frame.shape[:2]
         names = []
 
@@ -61,10 +96,17 @@ class FaceRecognizer:
             x2 = min(w, x2 + 20)
             y2 = min(h, y2 + 20)
             crop = frame[y1:y2, x1:x2]
+            crop = self._preprocess_image(crop)
 
-            faces = self._app.get(crop)
+            try:
+                faces = self._app.get(crop, max_num=1)
+            except (AttributeError, Exception) as e:
+                log.warning(f"Error analyzing face crop: {e}")
+                names.append("Unknown")
+                continue
+
             if not faces:
-                names.append("Unknown (no face)")
+                names.append("Unknown")
                 continue
 
             emb = faces[0].embedding

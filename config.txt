@@ -1,0 +1,40 @@
+# WebcamWatch Configuration
+# Place this file next to WebcamWatch.exe
+# Lines starting with # are comments
+# Format: KEY=VALUE
+
+# Camera index (try 0, 1, 2 if camera not found)
+CAMERA_INDEX=0
+
+# LLM server settings
+LLM_URL=http://192.168.1.11:1234/v1/chat/completions
+LLM_MODEL=qwen2.5-vl-7b-instruct
+
+# Known faces directory
+# Can be relative to exe (like below) or absolute path (C:\Users\YourName\Faces)
+KNOWN_FACES_DIR=Known_faces
+
+# Face recognition (set to true to enable)
+ENABLE_FACE_RECOGNITION=true
+
+# Face threshold (0.0-1.0, lower = more lenient, higher = stricter)
+FACE_THRESHOLD=0.6
+
+# Motion detection (pixels of change to trigger YOLO)
+MOTION_THRESHOLD=5000
+
+# YOLO confidence (0.0-1.0)
+YOLO_CONFIDENCE=0.5
+
+# Cooldown between LLM calls (seconds)
+COOLDOWN_SECONDS=20
+
+# Processing target FPS
+FPS_TARGET=3
+
+# Database and snapshots
+DB_PATH=events.db
+SNAPSHOT_DIR=snapshots
+
+# Logging (DEBUG, INFO, WARNING, ERROR)
+LOG_LEVEL=INFO

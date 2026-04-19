@@ -204,6 +204,72 @@ The service will now start automatically on boot.
 
 ---
 
+## Building a distributable executable (PyInstaller)
+
+To create a standalone `.exe` that can be distributed without requiring Python installation:
+
+### Prerequisites
+
+1. Complete steps 1–7 above (ensure everything works with Python first)
+2. Install PyInstaller:
+   ```cmd
+   venv\Scripts\activate.bat
+   pip install pyinstaller
+   ```
+
+### Build
+
+```cmd
+venv\Scripts\activate.bat
+pyinstaller --clean --onefile --name WebcamWatch ^
+    --collect-all insightface --collect-all onnxruntime ^
+    --add-data "face_recognizer.py;." ^
+    --add-data "config.txt;." ^
+    webcam_watch.py
+```
+
+**Important:** The `--collect-all` flags are required for InsightFace to work properly in the bundled exe.
+
+### Distribution
+
+The build creates a `dist/` folder containing:
+
+```
+dist/
+├── WebcamWatch.exe   (333 MB standalone executable)
+├── config.txt        (configuration template)
+└── README.txt        (user instructions)
+```
+
+To distribute:
+
+```cmd
+cd dist
+powershell Compress-Archive -Path * -DestinationPath WebcamWatch.zip
+```
+
+### User setup (for distributed exe)
+
+Recipients only need to:
+
+1. Unzip the archive to any folder
+2. Edit `config.txt` to set `KNOWN_FACES_DIR` path
+3. Create their `Known_faces` folder with person subfolders and photos
+4. Run `WebcamWatch.exe`
+
+**No Python installation or build tools required on the target machine.**
+
+First run will still download YOLO and InsightFace models (~500 MB total), which are cached locally.
+
+### Known issues
+
+| Issue | Solution |
+|---|---|
+| Face recognition fails in exe but works with Python | Add `--collect-all insightface --collect-all onnxruntime` to PyInstaller command |
+| buffalo_m model fails to load | Code automatically falls back to buffalo_l - this is expected |
+
+---
+
 ## Troubleshooting
 
 | Symptom | Fix |

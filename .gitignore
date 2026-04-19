@@ -22,3 +22,16 @@ Known_faces/
 
 # Word docs
 *.docx
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+
+# Scratch / session notes
+InstallResult.txt
+pyinstaller_result.txt
+SESSION_STATUS.md
+DOORBELL_FIX_TODO.md
+test.jpg
+
